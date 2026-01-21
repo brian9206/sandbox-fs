@@ -1,0 +1,29 @@
+{
+  "name": "sandbox-fs",
+  "version": "1.0.0",
+  "description": "A read-only virtual file system that maps Unix-style virtual paths to a real directory root",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "type": "commonjs",
+  "scripts": {
+    "build": "tsc",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "filesystem",
+    "vfs",
+    "virtual",
+    "sandbox",
+    "readonly",
+    "fs"
+  ],
+  "author": "",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^18.0.0",
+    "typescript": "^5.0.0"
+  }
+}
