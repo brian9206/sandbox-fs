@@ -25,13 +25,8 @@ export function filterError(error: Error, pathMapper: PathMapper): Error {
   const errWithPath = error as NodeJS.ErrnoException;
   if (errWithPath.path && typeof errWithPath.path === "string") {
     try {
-      // Try to convert real path to virtual path
-      if (pathMapper.isWithinRoot(errWithPath.path)) {
-        errWithPath.path = pathMapper.toVirtualPath(errWithPath.path);
-      } else {
-        // If outside root, just strip the root prefix
-        errWithPath.path = errWithPath.path.replace(rootPattern, "");
-      }
+      // Attempt to resolve to a virtual path (handles mounts and root)
+      errWithPath.path = pathMapper.toVirtualPath(errWithPath.path);
     } catch {
       // If conversion fails, just strip the root prefix
       errWithPath.path = errWithPath.path.replace(rootPattern, "");
@@ -41,12 +36,8 @@ export function filterError(error: Error, pathMapper: PathMapper): Error {
   // Filter the dest property if it exists (for copy operations)
   if ("dest" in errWithPath && typeof errWithPath.dest === "string") {
     try {
-      const destStr = errWithPath.dest as string;
-      if (pathMapper.isWithinRoot(destStr)) {
-        (errWithPath as any).dest = pathMapper.toVirtualPath(destStr);
-      } else {
-        (errWithPath as any).dest = destStr.replace(rootPattern, "");
-      }
+      // Attempt to map destination to virtual path
+      (errWithPath as any).dest = pathMapper.toVirtualPath(errWithPath.dest as string);
     } catch {
       const destStr = errWithPath.dest as string;
       (errWithPath as any).dest = destStr.replace(rootPattern, "");

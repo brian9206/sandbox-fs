@@ -3,6 +3,8 @@ import type { PathMapper } from '../PathMapper';
 import type { ResourceTracker } from '../ResourceTracker';
 import { filterError } from '../utils/ErrorFilter';
 import { VirtualDir } from '../wrappers/VirtualDir';
+import { VirtualDirent } from '../wrappers/VirtualDirent';
+import { Readable } from 'stream';
 
 /**
  * Create access denied error for write operations
@@ -53,13 +55,63 @@ export function createReadFileOperation(pathMapper: PathMapper, resourceTracker:
 export function createReaddirOperation(pathMapper: PathMapper, resourceTracker: ResourceTracker) {
   return async (virtualPath: string, options?: any): Promise<string[] | Buffer[] | fs.Dirent[]> => {
     return wrapOperation(async () => {
-      const realPath = pathMapper.toRealPath(virtualPath);
-      
-      if (options?.signal) {
-        resourceTracker.registerAbortListener(options.signal, () => {});
+      // Gather mount-only children
+      const mountChildren = pathMapper.listMountChildren(virtualPath);
+
+      // Try to read real directory entries
+      let realDirents: fs.Dirent[] = [];
+      let realExists = false;
+      try {
+        const realPath = pathMapper.toRealPath(virtualPath);
+        if (options?.signal) {
+          resourceTracker.registerAbortListener(options.signal, () => {});
+        }
+
+        try {
+          const raw = (await fs.promises.readdir(realPath, { withFileTypes: true } as any)) as unknown as fs.Dirent[];
+          // Filter out symlinks
+          realDirents = raw.filter((d: fs.Dirent) => !d.isSymbolicLink());
+          realExists = true;
+        } catch (err: any) {
+          if (err && err.code === 'ENOENT') {
+            realDirents = [];
+          } else {
+            throw err;
+          }
+        }
+      } catch (err) {
+        // toRealPath may throw for invalid virtual paths; rethrow
+        throw err;
       }
-      
-      return fs.promises.readdir(realPath, options);
+
+      // Prepare name sets and merge (mount overrides underlying)
+      const realNames = new Set(realDirents.map(d => d.name));
+      const mergedNames = Array.from(new Set([...Array.from(realNames), ...mountChildren])).sort();
+
+      // If callers requested Dirent objects
+      if (options && options.withFileTypes) {
+        const mountSet = new Set(mountChildren);
+        const results: fs.Dirent[] = mergedNames.map(name => {
+          // Mounts override underlying entries
+          if (mountSet.has(name)) {
+            return VirtualDirent.createSynthetic(name, virtualPath === '/' ? `/${name}` : `${virtualPath}/${name}`);
+          }
+          const real = realDirents.find(r => r.name === name);
+          if (real) {
+            return new VirtualDirent(real, virtualPath === '/' ? `/${name}` : `${virtualPath}/${name}`, name);
+          }
+          // Fallback synthetic (shouldn't normally happen)
+          return VirtualDirent.createSynthetic(name, virtualPath === '/' ? `/${name}` : `${virtualPath}/${name}`);
+        });
+        return results;
+      }
+
+      // Names (string or Buffer)
+      if (options && options.encoding === 'buffer') {
+        return mergedNames.map(n => Buffer.from(n));
+      }
+
+      return mergedNames;
     }, pathMapper, resourceTracker);
   };
 }
@@ -68,18 +120,18 @@ export function createStatOperation(pathMapper: PathMapper, resourceTracker: Res
   return async (virtualPath: string, options?: any): Promise<fs.Stats> => {
     return wrapOperation(async () => {
       const realPath = pathMapper.toRealPath(virtualPath);
-      
+
       if (options?.signal) {
         resourceTracker.registerAbortListener(options.signal, () => {});
       }
-      
-      const stats = await fs.promises.stat(realPath, options);
-      
-      // Return EACCES for symlinks
-      if (stats.isSymbolicLink()) {
+
+      // Check lstat first so we can reject symlink entries with EACCES
+      const lstats = await fs.promises.lstat(realPath, options);
+      if (lstats.isSymbolicLink()) {
         throw createEACCESError('stat', virtualPath);
       }
-      
+
+      const stats = await fs.promises.stat(realPath, options);
       return stats;
     }, pathMapper, resourceTracker);
   };
@@ -119,17 +171,17 @@ export function createRealpathOperation(pathMapper: PathMapper, resourceTracker:
   return async (virtualPath: string, options?: any): Promise<string | Buffer> => {
     return wrapOperation(async () => {
       const realPath = pathMapper.toRealPath(virtualPath);
-      
+
       if (options?.signal) {
         resourceTracker.registerAbortListener(options.signal, () => {});
       }
-      
+
       const resolvedRealPath = await fs.promises.realpath(realPath, options);
-      
-      // Convert back to virtual path
+
+      // Convert back to virtual path (handles mounts)
       const resolvedStr = Buffer.isBuffer(resolvedRealPath) ? resolvedRealPath.toString() : resolvedRealPath;
       const resolvedVirtualPath = pathMapper.toVirtualPath(resolvedStr);
-      
+
       // Return as buffer if encoding option is 'buffer'
       if (options && typeof options === 'object' && options.encoding === 'buffer') {
         return Buffer.from(resolvedVirtualPath) as any;
@@ -235,14 +287,40 @@ export function createFstatOperation(pathMapper: PathMapper, resourceTracker: Re
 export function createOpendirOperation(pathMapper: PathMapper, resourceTracker: ResourceTracker) {
   return async (virtualPath: string, options?: any): Promise<VirtualDir> => {
     return wrapOperation(async () => {
-      const realPath = pathMapper.toRealPath(virtualPath);
-      
-      if (options?.signal) {
-        resourceTracker.registerAbortListener(options.signal, () => {});
+      const mountChildren = pathMapper.listMountChildren(virtualPath);
+
+      // Try to read real directory entries
+      let realDirents: fs.Dirent[] = [];
+      try {
+        const realPath = pathMapper.toRealPath(virtualPath);
+        if (options?.signal) {
+          resourceTracker.registerAbortListener(options.signal, () => {});
+        }
+
+        try {
+          const raw = (await fs.promises.readdir(realPath, { withFileTypes: true } as any)) as unknown as fs.Dirent[];
+          realDirents = raw.filter((d: fs.Dirent) => !d.isSymbolicLink());
+        } catch (err: any) {
+          if (err && err.code === 'ENOENT') {
+            realDirents = [];
+          } else {
+            throw err;
+          }
+        }
+      } catch (err) {
+        // toRealPath may throw for invalid virtual paths; rethrow
+        throw err;
       }
-      
-      const realDir = await fs.promises.opendir(realPath, options);
-      return new VirtualDir(realDir, virtualPath, pathMapper);
+
+      // If neither real entries nor mount children, then ENOENT
+      if (realDirents.length === 0 && mountChildren.length === 0) {
+        const e: NodeJS.ErrnoException = new Error(`no such directory: ${virtualPath}`) as NodeJS.ErrnoException;
+        e.code = 'ENOENT';
+        e.path = virtualPath;
+        throw e;
+      }
+
+      return new VirtualDir(realDirents, virtualPath, pathMapper, mountChildren);
     }, pathMapper, resourceTracker);
   };
 }
@@ -255,6 +333,11 @@ export function createExistsOperation(pathMapper: PathMapper, resourceTracker: R
       await fs.promises.access(realPath);
       return true;
     } catch {
+      // If real path missing, an implicit parent or mount-only path may still exist
+      const normalized = virtualPath.startsWith('/') ? virtualPath : `/${virtualPath}`;
+      const v = normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
+      if (pathMapper.listMountChildren(v).length > 0) return true;
+      if (pathMapper.listMounts().some(m => m.virtual === v)) return true;
       return false;
     }
   };
@@ -269,7 +352,7 @@ export function createCreateReadStreamOperation(pathMapper: PathMapper, resource
       realPath = pathMapper.toRealPath(virtualPath);
     } catch (error) {
       // Create a dummy stream that will emit an error
-      const stream = new (require('stream').Readable)({
+      const stream = new Readable({
         read() {}
       }) as fs.ReadStream;
       

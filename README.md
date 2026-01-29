@@ -301,6 +301,22 @@ const stats = fs.statSync('/symlink'); // Throws EACCES
 - VFS root is a standard Unix path: `/opt/data`, `/home/user/sandbox`, etc.
 - Virtual paths use forward slashes: `/foo/bar.txt`
 
+## Mounts (read-only)
+
+You can mount external directories into the virtual namespace. Mounts are read-only and directory-only. The most-specific virtual path wins when resolving overlaps. Listings ignore symlinks and implicit parents are treated as directories if they have mount children.
+
+```typescript
+const vfs = new VirtualFileSystem({
+  root: '/opt/data',
+  mounts: [{ virtual: '/app', real: '/opt/another' }]
+});
+
+// / maps to /opt/data; /app maps to /opt/another
+// readdirSync('/') will include 'app' even if /opt/data/app is absent
+```
+
+---
+
 ## Advanced Usage
 
 ### AbortSignal Support

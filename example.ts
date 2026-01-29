@@ -6,12 +6,14 @@ import * as fs from 'fs';
 const testDir = path.join(__dirname, 'test-data');
 
 // Create VFS with TypeScript
-const options: VFSOptions = { root: testDir };
+const options: VFSOptions = { root: testDir, mounts: [{ virtual: '/subdir', real: path.join(testDir, 'subdir') }] };
 const vfs: VirtualFileSystem = new VirtualFileSystem(options);
 
 // Get typed fs and path modules
 const vfsFs = vfs.createNodeFSModule();
 const vfsPath = vfs.createNodePathModule();
+
+// Demonstrate mount: '/subdir' is mounted from test-data/subdir
 
 // TypeScript knows the types!
 const content: string = vfsFs.readFileSync('/example.txt', 'utf8');

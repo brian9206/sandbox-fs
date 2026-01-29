@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as path from 'path';
 import type { PathMapper } from '../PathMapper';
 import type { ResourceTracker } from '../ResourceTracker';
 import { filterError } from '../utils/ErrorFilter';
@@ -53,15 +54,42 @@ export function createGlobOperation(pathMapper: PathMapper, resourceTracker: Res
       
       // Execute glob in real path context
       const realOptions = { ...options, cwd: realRoot };
-      const globIterator = (fs.promises as any).glob(pattern, realOptions);
-      
-      for await (const realPath of globIterator) {
+      const yielded = new Set<string>();
+
+      const rootGlobIterator = (fs.promises as any).glob(pattern, realOptions);
+      for await (const realPath of rootGlobIterator) {
         try {
           // Convert real path back to virtual path
           const virtualPath = pathMapper.toVirtualPath(realPath);
-          yield virtualPath;
+          if (!yielded.has(virtualPath)) {
+            yielded.add(virtualPath);
+            yield virtualPath;
+          }
         } catch (error) {
           // Skip paths that can't be converted (outside VFS root)
+          continue;
+        }
+      }
+
+      // Also execute glob for each mount target so mounts outside the root are included
+      for (const m of pathMapper.listMounts()) {
+        try {
+          const mountOptions = { ...options, cwd: m.realResolved };
+          const it = (fs.promises as any).glob(pattern, mountOptions);
+          for await (const realPath of it) {
+            try {
+              const absolute = path.isAbsolute(realPath) ? realPath : path.resolve(m.realResolved, realPath);
+              const virtualPath = pathMapper.toVirtualPath(absolute);
+              if (!yielded.has(virtualPath)) {
+                yielded.add(virtualPath);
+                yield virtualPath;
+              }
+            } catch {
+              continue;
+            }
+          }
+        } catch {
+          // ignore mount glob errors to be permissive
           continue;
         }
       }

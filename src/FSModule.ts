@@ -2,6 +2,9 @@ import * as fs from 'fs';
 import type { PathMapper } from './PathMapper';
 import type { ResourceTracker } from './ResourceTracker';
 import { callbackify, callbackifyVoid } from './utils/callbackify';
+import { filterError } from './utils/ErrorFilter';
+import { VirtualDir } from './wrappers/VirtualDir';
+import { VirtualDirent } from './wrappers/VirtualDirent';
 
 // Import operations
 import * as readOps from './operations/read';
@@ -130,26 +133,58 @@ export function createFSModule(pathMapper: PathMapper, resourceTracker: Resource
       try {
         return fs.readFileSync(realPath, options);
       } catch (error) {
-        throw require('./utils/ErrorFilter').filterError(error, pathMapper);
+        throw filterError(error as Error, pathMapper);
       }
     },
     
     readdirSync: (path: string, options?: any) => {
       resourceTracker.assertNotClosed();
-      const realPath = pathMapper.toRealPath(path);
+
+      const mountChildren = pathMapper.listMountChildren(path);
+
+      let realDirents: fs.Dirent[] = [];
       try {
-        return fs.readdirSync(realPath, options);
+        const realPath = pathMapper.toRealPath(path);
+        try {
+          const raw = fs.readdirSync(realPath, { withFileTypes: true } as any) as unknown as fs.Dirent[];
+          realDirents = raw.filter((d: fs.Dirent) => !d.isSymbolicLink());
+        } catch (err: any) {
+          if (err && err.code === 'ENOENT') {
+            realDirents = [];
+          } else {
+            throw err;
+          }
+        }
       } catch (error) {
-        throw require('./utils/ErrorFilter').filterError(error, pathMapper);
+        // toRealPath may throw for invalid/escaped paths
+        throw filterError(error as Error, pathMapper);
       }
+
+      const realNames = new Set(realDirents.map(d => d.name));
+      const mergedNames = Array.from(new Set([...Array.from(realNames), ...mountChildren])).sort();
+
+      if (options && options.withFileTypes) {
+        const mountSet = new Set(mountChildren);
+        const results: fs.Dirent[] = mergedNames.map(name => {
+          if (mountSet.has(name)) return VirtualDirent.createSynthetic(name, path === '/' ? `/${name}` : `${path}/${name}`);
+          const real = realDirents.find(r => r.name === name);
+          if (real) return new VirtualDirent(real, path === '/' ? `/${name}` : `${path}/${name}`, name);
+          return VirtualDirent.createSynthetic(name, path === '/' ? `/${name}` : `${path}/${name}`);
+        });
+        return results;
+      }
+
+      if (options && options.encoding === 'buffer') return mergedNames.map(n => Buffer.from(n));
+      return mergedNames;
     },
 
     statSync: (path: string, options?: any) => {
       resourceTracker.assertNotClosed();
       const realPath = pathMapper.toRealPath(path);
       try {
-        const stats = fs.statSync(realPath, options);
-        if (stats.isSymbolicLink()) {
+        // Use lstat first to detect symlink and return EACCES consistently
+        const lst = fs.lstatSync(realPath, options);
+        if (lst.isSymbolicLink()) {
           const err = new Error('stat: operation not permitted') as NodeJS.ErrnoException;
           err.code = 'EACCES';
           err.errno = -13;
@@ -157,9 +192,11 @@ export function createFSModule(pathMapper: PathMapper, resourceTracker: Resource
           err.path = path;
           throw err;
         }
+
+        const stats = fs.statSync(realPath, options);
         return stats;
       } catch (error) {
-        throw require('./utils/ErrorFilter').filterError(error, pathMapper);
+        throw filterError(error as Error, pathMapper);
       }
     },
 
@@ -178,7 +215,7 @@ export function createFSModule(pathMapper: PathMapper, resourceTracker: Resource
         }
         return stats;
       } catch (error) {
-        throw require('./utils/ErrorFilter').filterError(error, pathMapper);
+        throw filterError(error as Error, pathMapper);
       }
     },
 
@@ -188,7 +225,7 @@ export function createFSModule(pathMapper: PathMapper, resourceTracker: Resource
       try {
         return fs.accessSync(realPath, mode);
       } catch (error) {
-        throw require('./utils/ErrorFilter').filterError(error, pathMapper);
+        throw filterError(error as Error, pathMapper);
       }
     },
 
@@ -200,7 +237,7 @@ export function createFSModule(pathMapper: PathMapper, resourceTracker: Resource
         const resolvedStr = Buffer.isBuffer(resolved) ? resolved.toString() : resolved;
         return pathMapper.toVirtualPath(resolvedStr);
       } catch (error) {
-        throw require('./utils/ErrorFilter').filterError(error, pathMapper);
+        throw filterError(error as Error, pathMapper);
       }
     },
 
@@ -230,7 +267,7 @@ export function createFSModule(pathMapper: PathMapper, resourceTracker: Resource
         });
         return fd;
       } catch (error) {
-        throw require('./utils/ErrorFilter').filterError(error, pathMapper);
+        throw filterError(error as Error, pathMapper);
       }
     },
 
@@ -266,23 +303,50 @@ export function createFSModule(pathMapper: PathMapper, resourceTracker: Resource
 
     opendirSync: (path: string, options?: any) => {
       resourceTracker.assertNotClosed();
-      const realPath = pathMapper.toRealPath(path);
+
+      const mountChildren = pathMapper.listMountChildren(path);
+      let realDirents: fs.Dirent[] = [];
+
       try {
-        const realDir = fs.opendirSync(realPath, options);
-        return new (require('./wrappers/VirtualDir').VirtualDir)(realDir, path, pathMapper);
+        const realPath = pathMapper.toRealPath(path);
+        try {
+          const raw = fs.readdirSync(realPath, { withFileTypes: true } as any) as unknown as fs.Dirent[];
+          realDirents = raw.filter((d: fs.Dirent) => !d.isSymbolicLink());
+        } catch (err: any) {
+          if (err && err.code === 'ENOENT') {
+            realDirents = [];
+          } else {
+            throw err;
+          }
+        }
       } catch (error) {
-        throw require('./utils/ErrorFilter').filterError(error, pathMapper);
+        throw filterError(error as Error, pathMapper);
       }
+
+      if (realDirents.length === 0 && mountChildren.length === 0) {
+        const e: NodeJS.ErrnoException = new Error(`no such directory: ${path}`) as NodeJS.ErrnoException;
+        e.code = 'ENOENT';
+        e.path = path;
+        throw e;
+      }
+
+      return new VirtualDir(realDirents, path, pathMapper, mountChildren);
     },
 
     existsSync: (path: string) => {
       if (resourceTracker.closed) return false;
       try {
         const realPath = pathMapper.toRealPath(path);
-        return fs.existsSync(realPath);
+        if (fs.existsSync(realPath)) return true;
       } catch {
-        return false;
+        // fallthrough to mount checks
       }
+
+      const normalized = path.startsWith('/') ? path : `/${path}`;
+      const v = normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
+      if (pathMapper.listMountChildren(v).length > 0) return true;
+      if (pathMapper.listMounts().some((m: any) => m.virtual === v)) return true;
+      return false;
     },
 
     // Write operations - all throw EACCES
@@ -481,7 +545,7 @@ export function createFSModule(pathMapper: PathMapper, resourceTracker: Resource
       try {
         return fs.statfsSync(realPath, options);
       } catch (error) {
-        throw require('./utils/ErrorFilter').filterError(error, pathMapper);
+        throw filterError(error as Error, pathMapper);
       }
     },
 

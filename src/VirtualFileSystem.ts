@@ -1,4 +1,4 @@
-import { PathMapper } from './PathMapper';
+import { PathMapper, MountSpec, MountInfo } from './PathMapper';
 import { ResourceTracker } from './ResourceTracker';
 import { createFSModule } from './FSModule';
 import { createPathModule } from './PathModule';
@@ -13,6 +13,11 @@ export interface VFSOptions {
    * All virtual paths will be mapped relative to this root.
    */
   root: string;
+
+  /**
+   * Optional initial mounts
+   */
+  mounts?: MountSpec[];
 }
 
 /**
@@ -48,6 +53,14 @@ export class VirtualFileSystem {
   constructor(options: VFSOptions) {
     this.pathMapper = new PathMapper(options.root);
     this.resourceTracker = new ResourceTracker();
+
+    // Apply initial mounts if provided
+    if (options.mounts && Array.isArray(options.mounts)) {
+      for (const m of options.mounts) {
+        // Use sync mount to surface errors synchronously during construction
+        this.pathMapper.mountSync(m);
+      }
+    }
   }
 
   /**
@@ -138,6 +151,25 @@ export class VirtualFileSystem {
    */
   createNodePathModule(): any {
     return createPathModule();
+  }
+
+  /**
+   * Mount management
+   */
+  async mount(real: string, virtual: string): Promise<void> {
+    return this.pathMapper.mount({ real, virtual });
+  }
+
+  mountSync(real: string, virtual: string): void {
+    return this.pathMapper.mountSync({ real, virtual });
+  }
+
+  unmount(virtual: string): void {
+    return this.pathMapper.unmount(virtual);
+  }
+
+  listMounts(): MountInfo[] {
+    return this.pathMapper.listMounts();
   }
 
   /**

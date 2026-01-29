@@ -2,16 +2,23 @@ import * as fs from 'fs';
 
 /**
  * Virtual Dirent that wraps a real fs.Dirent and exposes virtual paths
+ * Also supports synthetic (mount-only) dirents
  */
 export class VirtualDirent implements fs.Dirent {
-  private realDirent: fs.Dirent;
+  private realDirent: fs.Dirent | null;
   private _virtualPath: string;
   private _name: string;
+  private _synthetic: boolean;
 
-  constructor(realDirent: fs.Dirent, virtualPath: string, name?: string) {
+  constructor(realDirent: fs.Dirent | null, virtualPath: string, name?: string, synthetic = false) {
     this.realDirent = realDirent;
     this._virtualPath = virtualPath;
-    this._name = name || realDirent.name;
+    this._name = name || (realDirent ? realDirent.name : '');
+    this._synthetic = synthetic;
+  }
+
+  static createSynthetic(name: string, virtualPath: string): VirtualDirent {
+    return new VirtualDirent(null, virtualPath, name, true);
   }
 
   get name(): string {
@@ -31,30 +38,37 @@ export class VirtualDirent implements fs.Dirent {
   }
 
   isFile(): boolean {
-    return this.realDirent.isFile();
+    if (this._synthetic) return false;
+    return !!this.realDirent && this.realDirent.isFile();
   }
 
   isDirectory(): boolean {
-    return this.realDirent.isDirectory();
+    if (this._synthetic) return true; // mounts are directories
+    return !!this.realDirent && this.realDirent.isDirectory();
   }
 
   isBlockDevice(): boolean {
-    return this.realDirent.isBlockDevice();
+    if (this._synthetic) return false;
+    return !!this.realDirent && this.realDirent.isBlockDevice();
   }
 
   isCharacterDevice(): boolean {
-    return this.realDirent.isCharacterDevice();
+    if (this._synthetic) return false;
+    return !!this.realDirent && this.realDirent.isCharacterDevice();
   }
 
   isSymbolicLink(): boolean {
-    return this.realDirent.isSymbolicLink();
+    if (this._synthetic) return false;
+    return !!this.realDirent && this.realDirent.isSymbolicLink();
   }
 
   isFIFO(): boolean {
-    return this.realDirent.isFIFO();
+    if (this._synthetic) return false;
+    return !!this.realDirent && this.realDirent.isFIFO();
   }
 
   isSocket(): boolean {
-    return this.realDirent.isSocket();
+    if (this._synthetic) return false;
+    return !!this.realDirent && this.realDirent.isSocket();
   }
 }

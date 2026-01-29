@@ -3,73 +3,69 @@ import { VirtualDirent } from './VirtualDirent';
 import type { PathMapper } from '../PathMapper';
 
 /**
- * Virtual Dir that wraps a real fs.Dir and returns VirtualDirent instances
+ * Virtual Dir that merges real directory entries with synthetic mount entries
  */
 export class VirtualDir implements AsyncIterable<VirtualDirent> {
-  private realDir: fs.Dir;
   private _virtualPath: string;
   private pathMapper: PathMapper;
+  private entries: VirtualDirent[] = [];
+  private index = 0;
 
-  constructor(realDir: fs.Dir, virtualPath: string, pathMapper: PathMapper) {
-    this.realDir = realDir;
+  /**
+   * Construct with arrays of real dirents and synthetic child names
+   * realDirents: array of fs.Dirent (already filtered of symlinks)
+   * syntheticNames: array of strings representing mount-only entries
+   */
+  constructor(realDirents: fs.Dirent[] | null, virtualPath: string, pathMapper: PathMapper, syntheticNames: string[] = []) {
     this._virtualPath = virtualPath;
     this.pathMapper = pathMapper;
+
+    const realMap = new Map<string, fs.Dirent>();
+    if (realDirents) {
+      for (const r of realDirents) {
+        realMap.set(r.name, r);
+      }
+    }
+
+    const merged = Array.from(new Set([...(realDirents ? realDirents.map(r => r.name) : []), ...syntheticNames])).sort();
+
+    for (const name of merged) {
+      const virtualEntryPath = this._virtualPath === '/' ? `/${name}` : `${this._virtualPath}/${name}`;
+      const real = realMap.get(name);
+      if (real) {
+        this.entries.push(new VirtualDirent(real, virtualEntryPath, name));
+      } else {
+        this.entries.push(VirtualDirent.createSynthetic(name, virtualEntryPath));
+      }
+    }
   }
 
   get path(): string {
     return this._virtualPath;
   }
 
-  /**
-   * Read the next directory entry
-   */
   async read(): Promise<VirtualDirent | null> {
-    const realDirent = await this.realDir.read();
-    if (realDirent === null) {
-      return null;
-    }
-
-    // Construct virtual path for this entry
-    const virtualEntryPath = this._virtualPath === '/' 
-      ? `/${realDirent.name}` 
-      : `${this._virtualPath}/${realDirent.name}`;
-
-    return new VirtualDirent(realDirent, virtualEntryPath, realDirent.name);
+    if (this.index >= this.entries.length) return null;
+    const val = this.entries[this.index++];
+    return val;
   }
 
-  /**
-   * Synchronously read the next directory entry
-   */
   readSync(): VirtualDirent | null {
-    const realDirent = this.realDir.readSync();
-    if (realDirent === null) {
-      return null;
-    }
-
-    const virtualEntryPath = this._virtualPath === '/' 
-      ? `/${realDirent.name}` 
-      : `${this._virtualPath}/${realDirent.name}`;
-
-    return new VirtualDirent(realDirent, virtualEntryPath, realDirent.name);
+    if (this.index >= this.entries.length) return null;
+    const val = this.entries[this.index++];
+    return val;
   }
 
-  /**
-   * Close the directory
-   */
   async close(): Promise<void> {
-    await this.realDir.close();
+    // no-op since we don't hold a real Dir handle here
+    return;
   }
 
-  /**
-   * Synchronously close the directory
-   */
   closeSync(): void {
-    this.realDir.closeSync();
+    // no-op
+    return;
   }
 
-  /**
-   * Async iterator support
-   */
   [Symbol.asyncIterator](): AsyncIterator<VirtualDirent> {
     return {
       next: async (): Promise<IteratorResult<VirtualDirent>> => {
